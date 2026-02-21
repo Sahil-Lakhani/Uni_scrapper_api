@@ -4,6 +4,10 @@ import os
 import re
 import time
 import urllib.parse
+import logging
+
+logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
 from bs4 import BeautifulSoup
 from selenium import webdriver
@@ -92,7 +96,7 @@ def extract_registration_data(driver, wait):
         return registration_fields
 
     except Exception as e:
-        print("❌ Error in registration tab:", e)
+        logger.error(f"Error in registration tab: {e}")
         return {
             "Academic Requirements": None,
             "Language Requirements": None,
@@ -112,7 +116,6 @@ def scrape_courses(query, degree_types=None, languages=None, start_periods=None,
             limit = int(limit)
         except (ValueError, TypeError):
             limit = 10
-
     base_url = "https://www2.daad.de/deutschland/studienangebote/international-programmes/en/result/"
     params = {
         "q": query,
@@ -130,11 +133,12 @@ def scrape_courses(query, degree_types=None, languages=None, start_periods=None,
             query_params.append((key, val.strip()))
 
     search_url = base_url + "?" + urllib.parse.urlencode(query_params, doseq=True)
-    print("\n🌐 Searching:", search_url)
+    logger.info(f"Searching: {search_url}")
 
     driver = setup_driver()
     wait = WebDriverWait(driver, 10)
     course_data = []
+    errors = []
 
     try:
         driver.get(search_url)
@@ -143,78 +147,85 @@ def scrape_courses(query, degree_types=None, languages=None, start_periods=None,
         course_urls = list({link.get_attribute("href") for link in course_links if "/detail/" in link.get_attribute("href")})
 
         total = len(course_urls)
+        logger.info(f"Found {total} course URLs. Beginning detailed extraction...")
         for idx, url in enumerate(course_urls, start=1):
-            driver.get(url)
-            try:
-                wait.until(EC.presence_of_element_located((By.ID, "overview")))
-                fields = {
-                    "Course URL": url,
-                    "University Name": None,
-                    "Degree": None,
-                    "Course Location": None,
-                    "Teaching Language": None,
-                    "Full-time / Part-time": None,
-                    "Programme Duration": None,
-                    "Beginning": None,
-                    "Application Deadline": None,
-                    "Tuition Fees": None,
-                    "Academic Requirements": None,
-                    "Language Requirements": None,
-                    "Submit Application To": None,
-                    "Course Website": None
-                }
+            max_retries = 3
+            for attempt in range(max_retries):
                 try:
-                    university_name = driver.find_element(By.CSS_SELECTOR, "a.c-contact__link")
-                    fields["University Name"] = university_name.text.strip()
-                except:
-                    fields["University Name"] = None
+                    driver.get(url)
+                    wait.until(EC.presence_of_element_located((By.ID, "overview")))
+                    fields = {
+                        "Course URL": url,
+                        "University Name": None,
+                        "Degree": None,
+                        "Course Location": None,
+                        "Teaching Language": None,
+                        "Full-time / Part-time": None,
+                        "Programme Duration": None,
+                        "Beginning": None,
+                        "Application Deadline": None,
+                        "Tuition Fees": None,
+                        "Academic Requirements": None,
+                        "Language Requirements": None,
+                        "Submit Application To": None,
+                        "Course Website": None
+                    }
+                    try:
+                        university_name = driver.find_element(By.CSS_SELECTOR, "a.c-contact__link")
+                        fields["University Name"] = university_name.text.strip()
+                    except:
+                        fields["University Name"] = None
 
-                overview = driver.find_element(By.ID, "overview")
-                dt_elements = overview.find_elements(By.TAG_NAME, "dt")
-                for dt in dt_elements:
-                    label = dt.text.strip()
-                    dd = dt.find_element(By.XPATH, "following-sibling::dd[1]")
-                    paragraphs = dd.find_elements(By.TAG_NAME, "p")
-                    value = "\n".join(p.text.strip() for p in paragraphs if p.text.strip()) if paragraphs else dd.text.strip()
+                    overview = driver.find_element(By.ID, "overview")
+                    dt_elements = overview.find_elements(By.TAG_NAME, "dt")
+                    for dt in dt_elements:
+                        label = dt.text.strip()
+                        dd = dt.find_element(By.XPATH, "following-sibling::dd[1]")
+                        paragraphs = dd.find_elements(By.TAG_NAME, "p")
+                        value = "\n".join(p.text.strip() for p in paragraphs if p.text.strip()) if paragraphs else dd.text.strip()
 
-                    if label == "Degree":
-                        fields["Degree"] = value
-                    elif label == "Course location":
-                        fields["Course Location"] = value
-                    elif label == "Teaching language":
-                        fields["Teaching Language"] = value
-                    elif label == "Full-time / part-time":
-                        fields["Full-time / Part-time"] = value
-                    elif label == "Programme duration":
-                        fields["Programme Duration"] = value
-                    elif label == "Beginning":
-                        fields["Beginning"] = value
-                    elif label == "Application deadline":
-                        fields["Application Deadline"] = value
-                    elif label == "Tuition fees per semester in EUR":
-                        fields["Tuition Fees"] = value
+                        if label == "Degree":
+                            fields["Degree"] = value
+                        elif label == "Course location":
+                            fields["Course Location"] = value
+                        elif label == "Teaching language":
+                            fields["Teaching Language"] = value
+                        elif label == "Full-time / part-time":
+                            fields["Full-time / Part-time"] = value
+                        elif label == "Programme duration":
+                            fields["Programme Duration"] = value
+                        elif label == "Beginning":
+                            fields["Beginning"] = value
+                        elif label == "Application deadline":
+                            fields["Application Deadline"] = value
+                        elif label == "Tuition fees per semester in EUR":
+                            fields["Tuition Fees"] = value
 
-                reg_data = extract_registration_data(driver, wait)
-                fields.update(reg_data)
+                    reg_data = extract_registration_data(driver, wait)
+                    fields.update(reg_data)
 
-                try:
-                    course_site = driver.find_element(By.CSS_SELECTOR, "a.c-contact__link.visitCourseWebsite")
-                    fields["Course Website"] = course_site.get_attribute("href")
-                except:
-                    fields["Course Website"] = None
+                    try:
+                        course_site = driver.find_element(By.CSS_SELECTOR, "a.c-contact__link.visitCourseWebsite")
+                        fields["Course Website"] = course_site.get_attribute("href")
+                    except:
+                        fields["Course Website"] = None
 
-                course_data.append(fields)
+                    course_data.append(fields)
+                    break # Success, escape retry loop
 
-            except Exception as e:
-                print(f"❌ Error in URL {url}: {e}")
+                except Exception as e:
+                    logger.warning(f"Attempt {attempt + 1} failed for URL {url}: {e}")
+                    if attempt == max_retries - 1:
+                        logger.error(f"Failed to extract {url} after {max_retries} attempts. Error: {e}", exc_info=True)
+                        errors.append({"url": url, "reason": str(e)})
+                    time.sleep(2) # Brief pause before retry
 
     finally:
         driver.quit()
 
-    return course_data
+    return course_data, errors
 
 def export_to_csv(course_data, file_path=None):
-    """Export course data to a CSV file or return as string"""
     if not course_data:
         return "" if file_path is None else False
         
